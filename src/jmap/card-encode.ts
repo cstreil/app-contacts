@@ -776,6 +776,36 @@ export function encodeCardUpdate(old: DecodedCard, newCard: JsContactCard): stri
 			continue;
 		}
 
+		// Name: when only FN or only the structured N side changed, touch only that line and keep the other raw bytes.
+		if (top === "name" && isObject(oldVal) && isObject(newVal) && !oldJsprops.length) {
+			const componentsSame = deepEqual(oldVal.components, newVal.components)
+				&& deepEqual(oldVal.sortAs, newVal.sortAs)
+				&& deepEqual(oldVal.vCardParams, newVal.vCardParams)
+				&& oldVal.isOrdered === newVal.isOrdered
+				&& oldVal.defaultSeparator === newVal.defaultSeparator;
+			const fullSame = oldVal.full === newVal.full;
+			if (componentsSame !== fullSame) {
+				const nameCtx: EncodeContext = { version, eol, usedGroups: new Set(usedGroups) };
+				const fresh = encodeName(newVal, nameCtx) ?? [];
+				const newN = fresh.find((line) => /^N[;:]/.test(line));
+				const newFn = fresh.find((line) => /^FN[;:]/.test(line));
+				let changed = false;
+				for (const index of oldSet ?? []) {
+					const lineName = entries[index].line?.name;
+					if (lineName === "N" && !componentsSame && newN) {
+						removeEntryLine(index);
+						insertAt(index, [newN]);
+						changed = true;
+					} else if (lineName === "FN" && !fullSame && newFn) {
+						removeEntryLine(index);
+						insertAt(index, [newFn]);
+						changed = true;
+					}
+				}
+				if (changed) continue;
+			}
+		}
+
 		// Scalar or whole-map value: replace all lines owned by the property.
 		const anchors = [...(oldSet ?? [])];
 		const anchor = anchors.length ? Math.min(...anchors) : oldJsprops.length ? oldJsprops[0].index : endIndex;
