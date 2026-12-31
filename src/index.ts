@@ -7,7 +7,7 @@ import { definePlugin } from "@mailflare/plugin-sdk";
  */
 export default definePlugin({
 	id: "app-contacts",
-	version: "1.2.0",
+	version: "1.3.0",
 	mailflare: ">=0.7.0",
 	name: "Contacts",
 	description: "Address book and recipient lookup.",
