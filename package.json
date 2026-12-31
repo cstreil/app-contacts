@@ -1,6 +1,6 @@
 {
 	"name": "@mailflare/plugin-app-contacts",
-	"version": "1.1.0",
+	"version": "1.2.0",
 	"private": true,
 	"type": "module",
 	"exports": {
@@ -51,7 +51,7 @@
 				}
 			]
 		},
-		"sdk": "^1.4.0",
+		"sdk": "^1.5.0",
 		"isolated": true,
 		"repository": "cstreil/app-contacts"
 	},
