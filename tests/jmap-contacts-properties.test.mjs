@@ -62,7 +62,7 @@ test("every JSContact property row reads its native vCard form and writes back o
 		{
 			name: "organizations", body: base(["ORG;SORT-AS=\"ABC\":ABC\\, Inc.;North American Division;Marketing"]), expect: { organizations: { organization1: { name: "ABC, Inc.", units: [{ name: "North American Division" }, { name: "Marketing" }], sortAs: "ABC" } } },
 			update: { "organizations/organization1/name": "New Corp" }, after: (card) => { assert.equal(card.organizations.organization1.name, "New Corp"); },
-			lines: ["ORG;PROP-ID=organization1;SORT-AS=\"ABC\":New Corp;North American Division;Marketing"],
+			lines: ["ORG;SORT-AS=\"ABC\":New Corp;North American Division;Marketing"],
 		},
 		{
 			name: "speakToAs", body: base(["GRAMGENDER:neuter", "PRONOUNS;PROP-ID=p1;PREF=2:they/them"]), expect: { speakToAs: { grammaticalGender: "neuter", pronouns: { p1: { pronouns: "they/them", pref: 2 } } } },
@@ -99,7 +99,7 @@ test("every JSContact property row reads its native vCard form and writes back o
 		{
 			name: "addresses", body: base(["ADR;TYPE=work;CC=US;LABEL=\"1 Main St\\nReston\":;;1 Main St;Reston;VA;20190;USA"]), expect: { addresses: { address1: { components: [{ kind: "name", value: "1 Main St" }, { kind: "locality", value: "Reston" }, { kind: "region", value: "VA" }, { kind: "postcode", value: "20190" }, { kind: "country", value: "USA" }], contexts: { work: true }, countryCode: "US", full: "1 Main St\nReston" } } },
 			update: { "addresses/address1/components": [{ kind: "name", value: "1 Main St" }, { kind: "locality", value: "Springfield" }, { kind: "region", value: "VA" }, { kind: "postcode", value: "20190" }, { kind: "country", value: "USA" }] },
-			lines: ["ADR;LABEL=\"1 Main St\\nReston\";CC=US;TYPE=work;PROP-ID=address1:;;1 Main St;Springfield;VA;20190;USA"],
+			lines: ["ADR;LABEL=\"1 Main St\\nReston\";CC=US;TYPE=work:;;1 Main St;Springfield;VA;20190;USA"],
 		},
 		{
 			name: "cryptoKeys", body: base(["KEY;PROP-ID=k1:https://www.example.test/keys/jdoe.cer"]), expect: { cryptoKeys: { k1: { uri: "https://www.example.test/keys/jdoe.cer" } } },
@@ -115,11 +115,11 @@ test("every JSContact property row reads its native vCard form and writes back o
 		},
 		{
 			name: "media", body: base(["PHOTO;MEDIATYPE=image/png;PROP-ID=media1:https://example.test/photo.png", "SOUND;PROP-ID=media2:CID:ring@example.test"]), expect: { media: { media1: { kind: "photo", uri: "https://example.test/photo.png", mediaType: "image/png" }, media2: { kind: "sound", uri: "CID:ring@example.test" } } },
-			update: { "media/media1/uri": "https://example.test/new.png" }, lines: ["PHOTO;MEDIATYPE=image/png;PROP-ID=media1:https://example.test/new.png"],
+			update: { "media/media1/uri": "https://example.test/new.png" }, lines: ["PHOTO;MEDIATYPE=image/png:https://example.test/new.png"],
 		},
 		{
 			name: "anniversaries", body: base(["BDAY:19900501", "ANNIVERSARY;PROP-ID=a2:20100615"]), expect: { anniversaries: { anniversary1: { kind: "birth", date: { year: 1990, month: 5, day: 1 } }, a2: { kind: "wedding", date: { year: 2010, month: 6, day: 15 } } } },
-			update: { "anniversaries/anniversary1/date/day": 2 }, lines: ["BDAY;PROP-ID=anniversary1:19900502"],
+			update: { "anniversaries/anniversary1/date/day": 2 }, lines: ["BDAY:19900502"],
 		},
 		{
 			name: "keywords", body: base(["CATEGORIES:internet,IETF,Information Technology"]), expect: { keywords: { internet: true, IETF: true, "Information Technology": true } },
@@ -311,4 +311,109 @@ test("RFC 9555 examples convert as specified", async (t) => {
 	const prefs = decode(["LANG;TYPE=work;PREF=1:en", "LANG;TYPE=home:fr"]);
 	assert.equal(prefs.preferredLanguages.lang1.language, "en");
 	assert.deepEqual(prefs.preferredLanguages.lang2.contexts, { private: true });
+});
+
+const stripTypeMarkers = (value) => {
+	if (Array.isArray(value)) return value.map(stripTypeMarkers);
+	if (value && typeof value === "object") {
+		const out = {};
+		for (const [key, item] of Object.entries(value)) if (key !== "@type") out[key] = stripTypeMarkers(item);
+		return out;
+	}
+	return value;
+};
+
+/** Ignores optional @type markers and maps the RFC defaults the decoder adds for a native form. */
+const comparableProperty = (top, value) => {
+	const clone = stripTypeMarkers(value);
+	if (top === "titles") for (const entry of Object.values(clone)) if (entry.kind === "title") delete entry.kind;
+	if (top === "links" || top === "onlineServices") for (const entry of Object.values(clone)) delete entry.vCardName;
+	if (top === "addresses") {
+		for (const entry of Object.values(clone)) {
+			if (!Array.isArray(entry.components) && typeof entry.full === "string") entry.components = [{ kind: "name", value: entry.full }];
+		}
+	}
+	return clone;
+};
+
+test("every native property writes no JSPROP and reads back the same value", async (t) => {
+	const fixture = await makeFixture(t, { seededBook: true });
+	const { sql, call } = fixture;
+	const rows = [
+		{ name: "emails simplest", top: "emails", input: { email1: { "@type": "EmailAddress", address: "a@example.test" } }, propId: false },
+		{ name: "emails usual", top: "emails", input: { email1: { "@type": "EmailAddress", address: "a@example.test", contexts: { work: true }, pref: 1 } }, propId: false },
+		{ name: "emails with label", top: "emails", input: { email1: { "@type": "EmailAddress", address: "a@example.test", label: "Work" } }, propId: true },
+		{ name: "phones simplest", top: "phones", input: { phone1: { "@type": "Phone", number: "+49 351 555 0101" } }, propId: false },
+		{ name: "phones usual", top: "phones", input: { phone1: { "@type": "Phone", number: "+1 555 0100", features: { voice: true, mobile: true }, contexts: { work: true }, pref: 1 } }, propId: false },
+		{ name: "addresses full only", top: "addresses", input: { address1: { "@type": "Address", full: "Street 1" } }, propId: false },
+		{ name: "addresses components", top: "addresses", input: { address1: { "@type": "Address", components: [{ "@type": "AddressComponent", kind: "name", value: "Main St" }, { "@type": "AddressComponent", kind: "locality", value: "Town" }], contexts: { work: true }, countryCode: "DE" } }, propId: false },
+		{ name: "addresses usual", top: "addresses", input: { address1: { "@type": "Address", full: "Main St\nTown", components: [{ "@type": "AddressComponent", kind: "name", value: "Main St" }, { "@type": "AddressComponent", kind: "locality", value: "Town" }], contexts: { work: true }, countryCode: "DE" } }, propId: false },
+		{ name: "organizations simplest", top: "organizations", input: { organization1: { "@type": "Organization", name: "Org" } }, propId: false },
+		{ name: "organizations usual", top: "organizations", input: { organization1: { "@type": "Organization", name: "Org", units: [{ "@type": "OrgUnit", name: "Division" }] } }, propId: false },
+		{ name: "titles simplest", top: "titles", input: { title1: { "@type": "Title", name: "Boss" } }, propId: false },
+		{ name: "titles usual", top: "titles", input: { title1: { "@type": "Title", name: "Boss", kind: "role" } }, propId: false },
+		{ name: "notes simplest", top: "notes", input: { note1: { "@type": "Note", note: "N" } }, propId: false },
+		{ name: "notes usual", top: "notes", input: { note1: { "@type": "Note", note: "N", created: "2022-11-23T15:01:32Z", author: { "@type": "Author", name: "John" } } }, propId: false },
+		{ name: "anniversaries simplest", top: "anniversaries", input: { anniversary1: { "@type": "Anniversary", kind: "birth", date: { "@type": "PartialDate", year: 1990, month: 1, day: 2 } } }, propId: false },
+		{ name: "anniversaries usual", top: "anniversaries", input: { anniversary1: { "@type": "Anniversary", kind: "wedding", date: { "@type": "PartialDate", year: 2010, month: 6, day: 15 } } }, propId: false },
+		{ name: "nicknames simplest", top: "nicknames", input: { nickname1: { "@type": "Nickname", name: "Nick" } }, propId: false },
+		{ name: "nicknames usual", top: "nicknames", input: { nickname1: { "@type": "Nickname", name: "Nick", contexts: { private: true }, pref: 1 } }, propId: false },
+		{ name: "links simplest", top: "links", input: { link1: { "@type": "Link", uri: "https://x.test" } }, propId: false },
+		{ name: "links usual", top: "links", input: { link1: { "@type": "Link", uri: "https://x.test", label: "Site", contexts: { work: true }, pref: 1 } }, propId: true },
+		{ name: "onlineServices simplest", top: "onlineServices", input: { onlineService1: { "@type": "OnlineService", service: "matrix", uri: "https://matrix.test/@a" } }, propId: false },
+		{ name: "onlineServices usual", top: "onlineServices", input: { onlineService1: { "@type": "OnlineService", service: "matrix", uri: "https://matrix.test/@a", user: "@a", contexts: { work: true }, pref: 1 } }, propId: false },
+		{ name: "media simplest", top: "media", input: { media1: { "@type": "Media", kind: "logo", uri: "https://x.test/logo.png" } }, propId: false },
+		{ name: "media usual", top: "media", input: { media1: { "@type": "Media", kind: "photo", uri: "https://x.test/photo.png", mediaType: "image/png", contexts: { work: true }, pref: 1 } }, propId: false },
+		{ name: "keywords simplest", top: "keywords", input: { tag: true }, propId: false },
+		{ name: "keywords usual", top: "keywords", input: { work: true, friends: true }, propId: false },
+	];
+	for (const [index, row] of rows.entries()) {
+		await t.test(row.name, async () => {
+			const id = `card_native_${index + 1}`;
+			insertCard(sql, base([]), { id, uid: `uid-native-${index + 1}`, name: `${id}.vcf` });
+			const updated = await call("ContactCard/set", { update: { [id]: { [row.top]: row.input } } });
+			assert.equal(updated.notUpdated?.[id], undefined, `${row.name}: ${JSON.stringify(updated)}`);
+			const stored = sql.prepare("SELECT body FROM dav_cards WHERE id = ?").get(id).body;
+			assert.ok(!stored.includes("JSPROP"), `${row.name}\n${stored}`);
+			const got = (await call("ContactCard/get", { ids: [id] })).list[0];
+			assert.deepEqual(comparableProperty(row.top, got[row.top]), comparableProperty(row.top, row.input), row.name);
+			const key = Object.keys(row.input)[0];
+			if (row.propId) assert.ok(stored.includes(`PROP-ID=${key}`), `${row.name}\n${stored}`);
+			else assert.ok(!stored.includes("PROP-ID"), `${row.name}\n${stored}`);
+			const created = await call("ContactCard/set", { create: { c: { [row.top]: row.input } } });
+			assert.equal(created.notCreated, undefined, `${row.name}: ${JSON.stringify(created)}`);
+			const createdId = created.created.c.id;
+			const createdBody = sql.prepare("SELECT body FROM dav_cards WHERE id = ?").get(createdId).body;
+			assert.ok(!createdBody.includes("JSPROP"), `${row.name} create\n${createdBody}`);
+			const createdCard = (await call("ContactCard/get", { ids: [createdId] })).list[0];
+			assert.deepEqual(comparableProperty(row.top, createdCard[row.top]), comparableProperty(row.top, row.input), `${row.name} create`);
+			if (row.propId) assert.ok(createdBody.includes(`PROP-ID=${key}`), `${row.name} create\n${createdBody}`);
+			else assert.ok(!createdBody.includes("PROP-ID"), `${row.name} create\n${createdBody}`);
+		});
+	}
+});
+
+test("a plain phone with @type writes one native TEL line and keeps only keys that need PROP-ID", async (t) => {
+	const fixture = await makeFixture(t, { seededBook: true });
+	const { sql, call } = fixture;
+	const plain = base([]);
+	insertCard(sql, plain, { id: "card_plain_phone", uid: "uid-plain-phone", name: "plain-phone.vcf" });
+	const updated = await call("ContactCard/set", { update: { card_plain_phone: { phones: { p1: { "@type": "Phone", number: "+49 351 555 0101" } } } } });
+	assert.equal(updated.notUpdated, undefined, JSON.stringify(updated));
+	const body = sql.prepare("SELECT body FROM dav_cards WHERE id = ?").get("card_plain_phone").body;
+	assert.ok(body.includes("TEL;PROP-ID=p1:+49 351 555 0101\r\n"), body);
+	assert.ok(!body.includes("JSPROP"), body);
+	const got = (await call("ContactCard/get", { ids: ["card_plain_phone"] })).list[0];
+	assert.deepEqual(got.phones, { p1: { number: "+49 351 555 0101" } });
+
+	insertCard(sql, plain, { id: "card_plain_keys", uid: "uid-plain-keys", name: "plain-keys.vcf" });
+	const mixed = await call("ContactCard/set", { update: { card_plain_keys: { phones: { phone1: { number: "+49 351 555 0101" }, p2: { number: "+49 351 555 0102" } } } } });
+	assert.equal(mixed.notUpdated, undefined, JSON.stringify(mixed));
+	const mixedBody = sql.prepare("SELECT body FROM dav_cards WHERE id = ?").get("card_plain_keys").body;
+	assert.ok(mixedBody.includes("TEL:+49 351 555 0101\r\n"), mixedBody);
+	assert.ok(mixedBody.includes("TEL;PROP-ID=p2:+49 351 555 0102\r\n"), mixedBody);
+	assert.ok(!mixedBody.includes("PROP-ID=phone1"), mixedBody);
+	assert.ok(!mixedBody.includes("JSPROP"), mixedBody);
+	const mixedGot = (await call("ContactCard/get", { ids: ["card_plain_keys"] })).list[0];
+	assert.deepEqual(Object.keys(mixedGot.phones), ["phone1", "p2"]);
 });

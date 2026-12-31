@@ -12,7 +12,7 @@ import type { DecodedCard, EntrySource, JsContactCard, VCardLine } from "./types
  * the native RFC 9555 mapping cannot express exactly is also stored as JSPROP/X-JSPROP (RFC 9555 section 3.2.1).
  */
 
-type EncodeContext = { version: "3.0" | "4.0"; eol: string; usedGroups: Set<string> };
+type EncodeContext = { version: "3.0" | "4.0"; eol: string; usedGroups: Set<string>; omitPropIds?: Set<string> };
 type OldEntry = { line?: VCardLine | null; group?: string } | undefined;
 
 const SERVER_FIELDS = new Set(["@type", "version", "id", "addressBookIds", "created", "updated"]);
@@ -27,9 +27,52 @@ const MAP_TOP = new Set([
 	"schedulingAddresses", "addresses", "cryptoKeys", "directories", "links", "media", "anniversaries", "notes", "personalInfo",
 ]);
 const SINGLE_LINE_MAP = new Set(["keywords", "members"]);
+const DEFAULT_KEY_PREFIX: Record<string, string> = {
+	pronouns: "pronouns",
+	nicknames: "nickname",
+	organizations: "organization",
+	titles: "title",
+	emails: "email",
+	onlineServices: "onlineService",
+	phones: "phone",
+	preferredLanguages: "lang",
+	calendars: "calendar",
+	schedulingAddresses: "scheduling",
+	addresses: "address",
+	cryptoKeys: "key",
+	directories: "directory",
+	links: "link",
+	media: "media",
+	anniversaries: "anniversary",
+	notes: "note",
+	personalInfo: "personal",
+};
 
 function propId(key: string): OutParam {
 	return { name: "PROP-ID", values: [key] };
+}
+
+/** Keys whose 3.0 lines decode to the same key without PROP-ID, in map order. */
+function omittedPropIds(top: string, keys: string[], version: "3.0" | "4.0"): Set<string> {
+	const result = new Set<string>();
+	const prefix = DEFAULT_KEY_PREFIX[top];
+	if (version !== "3.0" || !prefix || !keys.length) return result;
+	const taken = new Set<string>();
+	for (const key of keys) {
+		let ordinal = 1;
+		while (taken.has(`${prefix}${ordinal}`)) ordinal++;
+		if (key === `${prefix}${ordinal}`) result.add(key);
+		taken.add(key);
+	}
+	return result;
+}
+
+function mapContext(ctx: EncodeContext, top: string, keys: string[]): EncodeContext {
+	return { ...ctx, omitPropIds: omittedPropIds(top, keys, ctx.version) };
+}
+
+function propIdParams(key: string, _ctx: EncodeContext): OutParam[] {
+	return [propId(key)];
 }
 
 function prefParam(value: Record<string, unknown>): OutParam[] {
@@ -46,9 +89,12 @@ function finishLine(
 ): string[] {
 	const labelText = options.label && typeof value.label === "string" ? value.label : undefined;
 	const group = groupOf(value, options.oldGroup, ctx.usedGroups, labelText !== undefined);
-	const effective = group
-		? standard.filter((param) => !(param.name === "PROP-ID" && param.values[0] === group))
-		: standard;
+	const effective = standard.filter((param) => {
+		if (param.name !== "PROP-ID") return true;
+		// Without a group, or with a group equal to the key, decoding returns the same key without PROP-ID.
+		if (ctx.omitPropIds?.has(param.values[0]) && (!group || param.values[0] === group)) return false;
+		return !(group && param.values[0] === group);
+	});
 	const params = mergeParams(effective, value);
 	const main = options.structured || options.uri
 		? buildRawLine(name, valueString, params, { group, eol: ctx.eol })
@@ -196,13 +242,13 @@ function encodeName(value: Record<string, unknown>, ctx: EncodeContext): string[
 
 function encodeEmailsEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry): string[] | null {
 	if (!isString(value.address) || !value.address) return null;
-	const params = [...typeParam(typeValues(value), value), ...prefParam(value), propId(key)];
+	const params = [...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx)];
 	return finishLine("EMAIL", value.address, params, value, ctx, { label: true, oldGroup: old?.group });
 }
 
 function encodePhonesEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry): string[] | null {
 	if (!isString(value.number) || !value.number) return null;
-	const params = [...typeParam(typeValues(value), value), ...prefParam(value), propId(key)];
+	const params = [...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx)];
 	const uri = isUriValue(value.number);
 	return finishLine("TEL", value.number, params, value, ctx, { label: true, oldGroup: old?.group, uri });
 }
@@ -225,7 +271,7 @@ function encodeOnlineServicesEntry(key: string, value: Record<string, unknown>, 
 		if (service !== undefined) params.push({ name: "SERVICE-TYPE", values: [service] });
 		if (user !== undefined) params.push({ name: "USERNAME", values: [user] });
 	}
-	params.push(...prefParam(value), propId(key));
+	params.push(...prefParam(value), ...propIdParams(key, ctx));
 	const lineName = source === "x-socialprofile" ? "X-SOCIALPROFILE" : source.toUpperCase();
 	const text = uri ?? user;
 	if (text === undefined) return null;
@@ -234,20 +280,20 @@ function encodeOnlineServicesEntry(key: string, value: Record<string, unknown>, 
 
 function encodeLanguagesEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext): string[] | null {
 	if (!isString(value.language) || !value.language) return null;
-	const params = [...typeParam(typeValues(value), value), ...prefParam(value), propId(key)];
+	const params = [...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx)];
 	return finishLine("LANG", value.language, params, value, ctx, { oldGroup: undefined });
 }
 
 function encodeNicknamesEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext): string[] | null {
 	if (!isString(value.name)) return null;
-	const params = [...typeParam(typeValues(value), value), ...prefParam(value), propId(key)];
+	const params = [...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx)];
 	return finishLine("NICKNAME", value.name, params, value, ctx, {});
 }
 
 function encodeTitlesEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry): string[] | null {
 	if (!isString(value.name)) return null;
 	const lineName = value.kind === "role" ? "ROLE" : "TITLE";
-	const params = [propId(key)];
+	const params = [...propIdParams(key, ctx)];
 	return finishLine(lineName, value.name, params, value, ctx, { oldGroup: old?.group });
 }
 
@@ -256,7 +302,7 @@ function encodeOrganizationsEntry(key: string, value: Record<string, unknown>, c
 	const units = Array.isArray(value.units) ? value.units.filter(isObject).map((unit) => (typeof unit.name === "string" ? unit.name : "")) : [];
 	if (!name && !units.length) return null;
 	const parts = [name, ...units].map(escapeText).join(";");
-	const params = [...typeParam(typeValues(value), value), propId(key)];
+	const params = [...typeParam(typeValues(value), value), ...propIdParams(key, ctx)];
 	if (typeof value.sortAs === "string" || units.length) {
 		const sorts = [typeof value.sortAs === "string" ? value.sortAs : "", ...(Array.isArray(value.units) ? value.units.filter(isObject).map((unit) => (typeof unit.sortAs === "string" ? unit.sortAs : "")) : [])];
 		while (sorts.length && sorts[sorts.length - 1] === "") sorts.pop();
@@ -268,10 +314,11 @@ function encodeOrganizationsEntry(key: string, value: Record<string, unknown>, c
 function encodePronouns(value: Record<string, unknown>, ctx: EncodeContext): string[] | null {
 	if (!isObject(value.pronouns)) return null;
 	const lines: string[] = [];
+	const pronounCtx = mapContext(ctx, "pronouns", Object.keys(value.pronouns));
 	for (const [key, raw] of Object.entries(value.pronouns)) {
 		if (!isObject(raw) || !isString(raw.pronouns)) continue;
-		const params = [...typeParam(typeValues(raw), raw), ...prefParam(raw), propId(key)];
-		lines.push(...finishLine("PRONOUNS", raw.pronouns, params, raw, ctx, {}));
+		const params = [...typeParam(typeValues(raw), raw), ...prefParam(raw), ...propIdParams(key, pronounCtx)];
+		lines.push(...finishLine("PRONOUNS", raw.pronouns, params, raw, pronounCtx, {}));
 	}
 	return lines;
 }
@@ -289,14 +336,14 @@ function encodeCalendarsEntry(key: string, value: Record<string, unknown>, ctx: 
 	if (!isString(value.uri)) return null;
 	const params: OutParam[] = [];
 	if (isString(value.mediaType)) params.push({ name: "MEDIATYPE", values: [value.mediaType] });
-	params.push(...typeParam(typeValues(value), value), ...prefParam(value), propId(key));
+	params.push(...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx));
 	const lineName = value.kind === "freeBusy" ? "FBURL" : "CALURI";
 	return finishLine(lineName, value.uri, params, value, ctx, { label: true, oldGroup: old?.group, uri: true });
 }
 
 function encodeSchedulingEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry): string[] | null {
 	if (!isString(value.uri)) return null;
-	const params = [...typeParam(typeValues(value), value), ...prefParam(value), propId(key)];
+	const params = [...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx)];
 	return finishLine("CALADRURI", value.uri, params, value, ctx, { label: true, oldGroup: old?.group, uri: true });
 }
 
@@ -358,7 +405,7 @@ function encodeAddressesEntry(key: string, value: Record<string, unknown>, ctx: 
 	if (typeof value.timeZone === "string") params.push({ name: "TZ", values: [value.timeZone] });
 	if (typeof value.phoneticSystem === "string") params.push({ name: "PHONETIC", values: [value.phoneticSystem] });
 	if (typeof value.phoneticScript === "string") params.push({ name: "SCRIPT", values: [value.phoneticScript] });
-	params.push(...typeParam(typeValues(value), value), ...prefParam(value), propId(key));
+	params.push(...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx));
 	return finishLine("ADR", structured, params, value, ctx, { structured: true });
 }
 
@@ -366,7 +413,7 @@ function encodeCryptoKeysEntry(key: string, value: Record<string, unknown>, ctx:
 	if (!isString(value.uri) || !value.uri) return null;
 	const params: OutParam[] = [];
 	if (isString(value.mediaType)) params.push({ name: "MEDIATYPE", values: [value.mediaType] });
-	params.push(...typeParam(typeValues(value), value), ...prefParam(value), propId(key));
+	params.push(...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx));
 	return finishLine("KEY", value.uri, params, value, ctx, { label: true, oldGroup: old?.group, uri: isUriValue(value.uri) });
 }
 
@@ -375,7 +422,7 @@ function encodeDirectoriesEntry(key: string, value: Record<string, unknown>, ctx
 	const params: OutParam[] = [];
 	if (typeof value.listAs === "number") params.push({ name: "INDEX", values: [String(value.listAs)] });
 	if (isString(value.mediaType)) params.push({ name: "MEDIATYPE", values: [value.mediaType] });
-	params.push(...typeParam(typeValues(value), value), ...prefParam(value), propId(key));
+	params.push(...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx));
 	const lineName = value.kind === "entry" ? "SOURCE" : "ORG-DIRECTORY";
 	return finishLine(lineName, value.uri, params, value, ctx, { label: true, oldGroup: old?.group, uri: true });
 }
@@ -386,7 +433,7 @@ function encodeLinksEntry(key: string, value: Record<string, unknown>, ctx: Enco
 	if (vCardName !== "url" && vCardName !== "contact-uri") return null;
 	const params: OutParam[] = [];
 	if (isString(value.mediaType)) params.push({ name: "MEDIATYPE", values: [value.mediaType] });
-	params.push(...typeParam(typeValues(value), value), ...prefParam(value), propId(key));
+	params.push(...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx));
 	return finishLine(vCardName === "contact-uri" ? "CONTACT-URI" : "URL", value.uri, params, value, ctx, { label: true, oldGroup: old?.group, uri: true });
 }
 
@@ -399,7 +446,7 @@ function mediaSubtype(mime: string): string {
 	return "JPEG";
 }
 
-function encodeMediaEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry, index = 0): string[] | null {
+function encodeMediaEntry(key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry): string[] | null {
 	if (!isString(value.uri) || !value.uri) return null;
 	const kind = value.kind;
 	if (kind !== "photo" && kind !== "logo" && kind !== "sound") return null;
@@ -413,13 +460,13 @@ function encodeMediaEntry(key: string, value: Record<string, unknown>, ctx: Enco
 			...typeParam([mediaSubtype((value.mediaType as string) || data.mime), ...typeValues(value)], value),
 			...prefParam(value),
 		];
-		if (key !== `media${index + 1}`) params.push(propId(key));
+		params.push(...propIdParams(key, ctx));
 		const base64 = encodeBase64(data.bytes);
 		return finishLine(lineName, base64, params, value, ctx, { label: true, oldGroup: old?.group });
 	}
 	const params: OutParam[] = [];
 	if (isString(value.mediaType)) params.push({ name: "MEDIATYPE", values: [value.mediaType] });
-	params.push(...typeParam(typeValues(value), value), ...prefParam(value), propId(key));
+	params.push(...typeParam(typeValues(value), value), ...prefParam(value), ...propIdParams(key, ctx));
 	return finishLine(lineName, uri, params, value, ctx, { label: true, oldGroup: old?.group, uri: isUriValue(uri) });
 }
 
@@ -436,7 +483,7 @@ function encodeAnniversariesEntry(key: string, value: Record<string, unknown>, c
 	else lineName = "BDAY";
 	const params: OutParam[] = [];
 	if (typeof value.date.calendarScale === "string") params.push({ name: "CALSCALE", values: [value.date.calendarScale] });
-	params.push(propId(key));
+	params.push(...propIdParams(key, ctx));
 	const main = finishLine(lineName, formatted.value, params, value, ctx, { oldGroup: old?.group });
 	if (isApple) {
 		const label = kind === "wedding" ? "Anniversary" : kind === "death" ? "Deathday" : "Birthday";
@@ -461,7 +508,7 @@ function encodeNotesEntry(key: string, value: Record<string, unknown>, ctx: Enco
 		if (typeof value.author.name === "string") params.push({ name: "AUTHOR-NAME", values: [value.author.name] });
 		if (typeof value.author.uri === "string") params.push({ name: "AUTHOR", values: [value.author.uri] });
 	}
-	params.push(propId(key));
+	params.push(...propIdParams(key, ctx));
 	return finishLine("NOTE", value.note, params, value, ctx, {});
 }
 
@@ -476,11 +523,11 @@ function encodePersonalInfoEntry(key: string, value: Record<string, unknown>, ct
 		params.push({ name: "LEVEL", values: [level] });
 	}
 	if (typeof value.listAs === "number") params.push({ name: "INDEX", values: [String(value.listAs)] });
-	params.push(propId(key));
+	params.push(...propIdParams(key, ctx));
 	return finishLine(lineName, value.value, params, value, ctx, { label: true, oldGroup: old?.group });
 }
 
-function encodeMapEntry(top: string, key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry, index = 0): string[] | null {
+function encodeMapEntry(top: string, key: string, value: Record<string, unknown>, ctx: EncodeContext, old: OldEntry): string[] | null {
 	switch (top) {
 		case "relatedTo": return encodeRelatedToEntry(key, value, ctx, old);
 		case "nicknames": return encodeNicknamesEntry(key, value, ctx);
@@ -496,7 +543,7 @@ function encodeMapEntry(top: string, key: string, value: Record<string, unknown>
 		case "cryptoKeys": return encodeCryptoKeysEntry(key, value, ctx, old);
 		case "directories": return encodeDirectoriesEntry(key, value, ctx, old);
 		case "links": return encodeLinksEntry(key, value, ctx, old);
-		case "media": return encodeMediaEntry(key, value, ctx, old, index);
+		case "media": return encodeMediaEntry(key, value, ctx, old);
 		case "anniversaries": return encodeAnniversariesEntry(key, value, ctx, old);
 		case "notes": return encodeNotesEntry(key, value, ctx);
 		case "personalInfo": return encodePersonalInfoEntry(key, value, ctx, old);
@@ -527,12 +574,12 @@ function encodeWholeNative(top: string, value: unknown, ctx: EncodeContext, oldE
 	if (MAP_TOP.has(top)) {
 		if (!isObject(value)) return null;
 		const lines: string[] = [];
-		let index = 0;
+		const mapCtx = mapContext(ctx, top, Object.keys(value));
 		for (const [key, entry] of Object.entries(value)) {
 			if (!isObject(entry)) return null;
 			const source = oldEntries?.get(key);
 			const old: OldEntry = source ? { line: oldLines?.[source.line] ?? undefined, group: source.group } : undefined;
-			const encoded = encodeMapEntry(top, key, entry, ctx, old, index++);
+			const encoded = encodeMapEntry(top, key, entry, mapCtx, old);
 			if (encoded === null) return null;
 			lines.push(...encoded);
 		}
@@ -547,9 +594,20 @@ function syntheticDecode(value: unknown, lines: string[], version: "3.0" | "4.0"
 	return decoded[top];
 }
 
+function stripTypeMarkers(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		for (let index = 0; index < value.length; index++) value[index] = stripTypeMarkers(value[index]);
+		return value;
+	}
+	if (!isObject(value)) return value;
+	delete value["@type"];
+	for (const key of Object.keys(value)) value[key] = stripTypeMarkers(value[key]);
+	return value;
+}
+
 function normalizeForCompare(top: string, value: unknown): unknown {
 	if (!isObject(value)) return value;
-	const clone = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+	const clone = stripTypeMarkers(JSON.parse(JSON.stringify(value))) as Record<string, unknown>;
 	if (top === "name") {
 		if (isObject(clone) && clone.isOrdered !== true && Array.isArray(clone.components)) {
 			clone.components = [...clone.components].sort((a, b) => {
@@ -678,8 +736,8 @@ export function encodeCardUpdate(old: DecodedCard, newCard: JsContactCard): stri
 			const newMap = isObject(newVal) ? newVal : {};
 			const sourceMap = old.entrySources.get(top) ?? new Map<string, EntrySource>();
 			const oldKeys = new Set([...Object.keys(oldMap), ...Object.keys(newMap)]);
+			const mapCtx: EncodeContext = mapContext({ version, eol, usedGroups }, top, Object.keys(newMap));
 			for (const key of oldKeys) {
-				const entryIndex = Object.keys(newMap).indexOf(key);
 				const oldEntry = oldMap[key];
 				const newEntry = newMap[key];
 				if (newEntry === undefined) {
@@ -693,8 +751,7 @@ export function encodeCardUpdate(old: DecodedCard, newCard: JsContactCard): stri
 					removedEntries.add(`${top}\u0000${key}`);
 					if (!isObject(newEntry)) continue;
 					const source = sourceMap.get(key);
-					const ctx: EncodeContext = { version, eol, usedGroups };
-					const encoded = encodeMapEntry(top, key, newEntry, ctx, source ? { line: entries[source.line]?.line, group: source.group } : undefined, Math.max(0, entryIndex));
+					const encoded = encodeMapEntry(top, key, newEntry, mapCtx, source ? { line: entries[source.line]?.line, group: source.group } : undefined);
 					if (encoded === null) continue;
 					if (source) {
 						removeEntryLine(source.line);
