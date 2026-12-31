@@ -13,6 +13,8 @@ import { getPersonalIdentityForAddress, syncPersonalIdentity } from "@mailflare/
 import { contactAvatarKeyFor } from "./utils";
 import { addressesSeenInMailbox } from "../utils";
 import { appGate } from "@mailflare/plugin-sdk/host/lib/apps/gate";
+import { mirrorAvatarDeletedToCard, mirrorAvatarToCard, photoFitsCard } from "../../dav/contact-photo";
+import { setAvatarUploaded } from "../../dav/contact-state";
 
 async function getHandler(request: Request) {
 	const env = getEnv();
@@ -56,6 +58,9 @@ async function postHandler(request: Request) {
 	if (!mailboxId || !email || !images) {
 		return NextResponse.json({ error: "Mailbox, contact, and image file are required" }, { status: 400 });
 	}
+	if (!photoFitsCard(images.full.size)) {
+		return NextResponse.json({ error: "This picture is too large for the contact card. Choose a smaller image." }, { status: 413 });
+	}
 
 	const db = getDb(env);
 	const access = await getMailboxAccessLevel(db, user, mailboxId);
@@ -78,9 +83,10 @@ async function postHandler(request: Request) {
 		.from(contacts)
 		.where(and(eq(contacts.userId, access.mailbox.userId), eq(contacts.email, email)))
 		.limit(1);
+	const contactId = existing?.id ?? getContactId(access.mailbox.userId, email);
 	if (!existing) {
 		await db.insert(contacts).values({
-			id: getContactId(access.mailbox.userId, email),
+			id: contactId,
 			userId: access.mailbox.userId,
 			email,
 			source: "manual",
@@ -93,6 +99,8 @@ async function postHandler(request: Request) {
 		.update(contacts)
 		.set({ avatarKey: key })
 		.where(and(eq(contacts.userId, access.mailbox.userId), eq(contacts.email, email)));
+	await setAvatarUploaded(env, contactId, true);
+	await mirrorAvatarToCard(env, access.mailbox.userId, email);
 	return NextResponse.json({ ok: true });
 }
 
@@ -120,7 +128,7 @@ async function deleteHandler(request: Request) {
 		return NextResponse.json({ ok: true });
 	}
 	const [contact] = await db
-		.select({ avatarKey: contacts.avatarKey })
+		.select({ id: contacts.id, avatarKey: contacts.avatarKey })
 		.from(contacts)
 		.where(and(eq(contacts.userId, access.mailbox.userId), eq(contacts.email, email)))
 		.limit(1);
@@ -129,6 +137,8 @@ async function deleteHandler(request: Request) {
 		.update(contacts)
 		.set({ avatarKey: null })
 		.where(and(eq(contacts.userId, access.mailbox.userId), eq(contacts.email, email)));
+	if (contact?.id) await setAvatarUploaded(env, contact.id, false);
+	await mirrorAvatarDeletedToCard(env, access.mailbox.userId, email);
 	return NextResponse.json({ ok: true });
 }
 

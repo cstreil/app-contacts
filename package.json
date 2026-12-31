@@ -53,7 +53,7 @@
 		},
 		"sdk": "^1.4.0",
 		"isolated": true,
-		"repository": "coworkinc/plugin-app-contacts"
+		"repository": "cstreil/app-contacts"
 	},
 	"dependencies": {
 		"@mailflare/plugin-sdk": "*"

@@ -4,7 +4,9 @@ import { requireSessionUser } from "@mailflare/plugin-sdk/host/lib/api/auth";
 import { hasValidSessionMutationOrigin } from "@mailflare/plugin-sdk/host/lib/auth/origin";
 import { getEnv } from "@mailflare/plugin-sdk/host/lib/cloudflare";
 import { ContactDetailsUnavailableError, importContacts } from "../system/lib/contacts/import-store";
-import { readContactImportBody } from "../system/lib/contacts/import-store-utils";
+import { parseContactImportCards, readContactImportBody } from "../system/lib/contacts/import-store-utils";
+import { syncImportedContactsToCards } from "../dav/contact-seed";
+import { importedContactEmails } from "@mailflare/plugin-sdk/host/lib/contacts/details-utils";
 import { RequestBodyTooLargeError } from "@mailflare/plugin-sdk/host/lib/http/errors";
 import { readJsonBody } from "@mailflare/plugin-sdk/host/lib/http/request";
 import { getMailboxAccessLevel } from "@mailflare/plugin-sdk/host/lib/mailboxes/access";
@@ -38,6 +40,8 @@ async function postHandler(request: Request) {
 	if (!access?.isOwner) return NextResponse.json({ error: "Mailbox not found" }, { status: 404 });
 	try {
 		const summary = await importContacts(db, { userId: access.mailbox.userId, body: input.value });
+		const emails = [...new Set(parseContactImportCards(input.value).flatMap(({ contact }) => importedContactEmails(contact.emails)))];
+		if (emails.length) await syncImportedContactsToCards(env, access.mailbox.userId, emails);
 		const count = summary.created + summary.updated;
 		if (count) await recordActivity(env, { type: "contacts.imported", actorUserId: user.id, mailboxId: input.value.mailboxId, metadata: { count }, request });
 		return NextResponse.json(summary);

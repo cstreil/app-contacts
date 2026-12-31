@@ -251,7 +251,7 @@ test("a contact created in Mailflare becomes a 3.0 card the phone can read, link
 	assert.ok(row.uid.startsWith("mf-") && row.name === `${row.uid}.vcf`);
 	assert.ok(row.body.includes("PRODID:-//Mailflare//Contacts//EN") && row.body.includes("FN:Ann Marie Lee") && row.body.includes("N:Lee;Ann Marie;;;") && row.body.includes("EMAIL;TYPE=INTERNET:ann@example.test"));
 	assert.equal(sql.prepare("SELECT dav_card_id FROM contacts WHERE id = ?").get(contactRow.id).dav_card_id, row.id);
-	assert.deepEqual(logOf(sql), [{ key: row.id, type: "created" }]);
+	assert.deepEqual(logOf(sql), [{ key: "card:u1", type: "created" }, { key: row.id, type: "created" }]);
 	const fetched = await get(env, key, row.name, BOOK);
 	assert.equal(await fetched.text(), row.body);
 });
@@ -278,7 +278,7 @@ test("a rename rewrites FN and N of the linked card and keeps what the phone sto
 	assert.deepEqual(bodyLines(after.body).filter((line) => !bodyLines(before.body).includes(line)), ["N:Lee;Anna;;;", "FN:Anna Lee"]);
 	assert.equal(after.fn, "Anna Lee");
 	assert.equal(contact(sql, "ann@work.test").display_name, "Anna Lee");
-	assert.deepEqual(logOf(sql).map((row) => row.type), ["created", "updated"]);
+	assert.deepEqual(logOf(sql).map((row) => row.type), ["created", "created", "updated"]);
 	assert.notEqual((await get(env, key, "ann.vcf", BOOK)).headers.get("ETag"), etagBefore, "the phone sees a new ETag");
 });
 
@@ -314,7 +314,7 @@ test("deleting a contact deletes a card that has only its address, and unlinks n
 	await mirrorContactDeleted(env, "u1", { email: "ann@example.test", davCardId: ann.dav_card_id });
 	assert.equal(cardRows(sql).length, 1);
 	assert.equal(contact(sql, "bob@example.test").dav_card_id, cardRows(sql)[0].id);
-	assert.deepEqual(logOf(sql).map((row) => row.type), ["created", "created", "destroyed"]);
+	assert.deepEqual(logOf(sql).map((row) => row.type), ["created", "created", "created", "destroyed"]);
 });
 
 test("deleting a contact on a card with other addresses removes only its EMAIL line", async (t) => {
@@ -330,7 +330,7 @@ test("deleting a contact on a card with other addresses removes only its EMAIL l
 	assert.deepEqual(JSON.parse(after.emails), ["ann@work.test"]);
 	assert.equal(contact(sql, "ann@work.test").dav_card_id, before.id);
 	assert.equal(contact(sql, "ann@example.test").dav_card_id, null, "its own link is gone (the route deletes the contact row itself)");
-	assert.deepEqual(logOf(sql).map((row) => row.type), ["created", "updated"]);
+	assert.deepEqual(logOf(sql).map((row) => row.type), ["created", "created", "updated"]);
 });
 
 test("a card that holds anything beyond FN, N, EMAIL, UID, VERSION, PRODID and REV keeps it: only the EMAIL line goes, and the card stays", async (t) => {
@@ -480,7 +480,7 @@ const propfind = (env, key) => call(env, "PROPFIND", BOOK, { key, headers: { Dep
 const seededAt = (sql) => sql.prepare("SELECT seeded_at AS at FROM dav_collections WHERE id = 'card:u1'").get()?.at ?? null;
 const manual = (sql, count, prefix = "p") => Array.from({ length: count }, (_, i) => addContact(sql, `${prefix}${String(i).padStart(3, "0")}@example.test`, { source: "manual", name: `Person ${i}` }));
 /** One cron run is one step: the switch, the book to take, the step (contacts, own addresses, cards already there, quota, the batch). */
-const CRON_STATEMENTS = 11;
+const CRON_STATEMENTS = 15;
 const linked = (sql) => sql.prepare("SELECT count(*) AS n FROM contacts WHERE dav_card_id IS NOT NULL").get().n;
 
 test("the first CardDAV request copies manual contacts into cards; collected addresses stay out", async (t) => {
@@ -499,7 +499,7 @@ test("the first CardDAV request copies manual contacts into cards; collected add
 	assert.equal(contact(sql, "u2only@example.test", "u2").dav_card_id, null);
 	assert.ok(seededAt(sql));
 	assert.ok(cardRows(sql).every((row) => row.version === "3.0" && row.body.includes("PRODID:-//Mailflare//Contacts//EN")));
-	assert.equal(logOf(sql).filter((row) => row.type === "created").length, 3, "every seeded card is in the change log");
+	assert.equal(logOf(sql).filter((row) => row.type === "created").length, 4, "the address book and every seeded card are in the change log");
 });
 
 test("seeding runs once: later requests and the cron find nothing to do and write nothing", async (t) => {
@@ -706,7 +706,7 @@ test("only reads seed: a PUT or a DELETE writes nothing but its own card", async
 	assert.equal((await del(env, key, "ann.vcf")).status, 204);
 	assert.equal(cardRows(sql).length, 0, "no seeding on a DELETE");
 	assert.equal((await get(env, key, "nothing.vcf")).status, 404);
-	assert.equal(cardRows(sql).length, 4, "a GET does: the three contacts and the one the PUT made");
+	assert.equal(cardRows(sql).length, 3, "a GET seeds the three surviving contacts; the deleted card's contact stays out");
 });
 
 test("a REPORT seeds too", async (t) => {

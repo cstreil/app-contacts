@@ -12,6 +12,7 @@ import { collectionPath, type DavContext } from "@mailflare/plugin-sdk/host/lib/
 import { created, failedPrecondition, insufficientStorage, MAX_CARD_BYTES, readPutBody, replaced, staleGuard } from "@mailflare/plugin-sdk/host/lib/dav/writes";
 import { escapeXml } from "@mailflare/plugin-sdk/host/lib/dav/xml-writer";
 import { isUniqueConstraintError } from "@mailflare/plugin-sdk/host/lib/database-errors";
+import { syncCardPhotoToContacts } from "./contact-photo";
 
 /** RFC 6352 6.3.2.1: the UID is taken by another card, whose href goes in the error. */
 const conflict = (href: string) =>
@@ -40,6 +41,9 @@ export async function putCard(ctx: DavContext, name: string, request: Request): 
 	const refused = failedPrecondition(request, existing ? etagFromSeq(seq, existing.updatedAt) : null);
 	if (refused) return refused;
 	const db = getDb(env);
+	const [oldCardRow] = existing
+		? await db.select({ body: davCards.body }).from(davCards).where(and(eq(davCards.id, existing.id), eq(davCards.userId, userId))).limit(1)
+		: [];
 	const [other] = await db.select({ name: davCards.name }).from(davCards).where(and(eq(davCards.userId, userId), eq(davCards.collectionId, cid), eq(davCards.uid, parsed.uid), existing ? ne(davCards.id, existing.id) : undefined)).limit(1);
 	if (other) return conflict(collectionPath("addressbooks", userId) + other.name);
 	// A card keeps its UID (RFC 6352 6.3.2.1).
@@ -65,6 +69,8 @@ export async function putCard(ctx: DavContext, name: string, request: Request): 
 	}
 	const [last] = results[results.length - 1] as { seq: number | null }[];
 	const etag = etagFromSeq(last?.seq, now);
+	if (existing) await syncCardPhotoToContacts(env, userId, id, oldCardRow?.body ?? null, body);
+	else await syncCardPhotoToContacts(env, userId, id, null, body);
 	if (!existing) await recordActivity(env, { type: "contacts.created", actorUserId: userId, metadata: { kind: "dav" }, request });
 	return existing ? replaced(etag) : created(etag);
 }

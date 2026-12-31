@@ -1,6 +1,6 @@
 import { and, eq, isNull, or } from "drizzle-orm";
 import { getDb } from "@mailflare/plugin-sdk/host/db";
-import { contacts, davCards, davCollections } from "@mailflare/plugin-sdk/host/db/schema";
+import { contactDetails, contacts, davCards, davCollections } from "@mailflare/plugin-sdk/host/db/schema";
 import { isDavAddress } from "@mailflare/plugin-sdk/host/lib/dav/address";
 import { buildCard, isBareCard, removeCardEmail, renameCard } from "./card-edit";
 import { parseCard } from "./card-parse";
@@ -9,6 +9,12 @@ import { addressBookCollectionId, etagSeqs } from "@mailflare/plugin-sdk/host/li
 import { mirrorCardStatements, ownAddresses, unlinkCardStatement } from "./contact-mirror";
 import { MAX_CARD_BYTES, MAX_PUT_BODY, staleGuard } from "@mailflare/plugin-sdk/host/lib/dav/writes";
 import { isMissingColumnError, isMissingTableError, isUniqueConstraintError } from "@mailflare/plugin-sdk/host/lib/database-errors";
+import { parseStoredDetails } from "@mailflare/plugin-sdk/host/lib/contacts/details-utils";
+import type { ContactDetailsData } from "@mailflare/plugin-sdk/host/lib/contacts/details-types";
+import { decodeContactPhoto } from "@mailflare/plugin-sdk/host/lib/contacts/vcard";
+import { buildPlainContactCard } from "./contact-card-builder";
+import { loadContactStates } from "./contact-state";
+import { encodeBase64 } from "../jmap/codec-utils";
 
 /**
  * Mailflare-side contact edits reach the address book (spec 8.4): the Contacts API calls these after it saved or before
@@ -91,7 +97,32 @@ async function createCard(env: CloudflareEnv, userId: string, contact: ContactRe
 		// The first try is named after the contact, so two saves at once (or two seeders) collide on the card's unique UID and one yields.
 		const key = (await hex(attempt === 0 ? contact.id : `${contact.id}:${crypto.randomUUID()}`)).slice(0, 32);
 		const uid = `mf-${key}`;
-		const body = buildCard({ uid, name: contact.displayName, email: contact.email });
+		let details: ContactDetailsData | null = null;
+		try {
+			const [row] = await db.select({ details: contactDetails.details }).from(contactDetails).where(eq(contactDetails.contactId, contact.id)).limit(1);
+			const parsedDetails = row ? parseStoredDetails(row.details) : null;
+			details = parsedDetails && Object.keys(parsedDetails).length ? parsedDetails : null;
+		} catch (error) {
+			if (!isMissingTableError(error)) throw error;
+		}
+		let avatar: { uri: string; mime: string } | null = null;
+		if (env.BUCKET) {
+			const [stored] = await db.select({ avatarKey: contacts.avatarKey }).from(contacts).where(and(eq(contacts.userId, userId), eq(contacts.id, contact.id))).limit(1);
+			if (stored?.avatarKey && (await loadContactStates(env, [contact.id])).get(contact.id)?.avatarUploaded) {
+				const object = await env.BUCKET.get(stored.avatarKey);
+				if (object) {
+					const bytes = new Uint8Array(await object.arrayBuffer());
+					const base64 = encodeBase64(bytes);
+					const decoded = decodeContactPhoto({ kind: "inline", base64 });
+					if (decoded && Math.ceil(bytes.byteLength / 3) * 4 + 4096 <= MAX_PUT_BODY) {
+						avatar = { uri: `data:${decoded.mime};base64,${base64}`, mime: decoded.mime };
+					}
+				}
+			}
+		}
+		const body = details || avatar
+			? buildPlainContactCard({ uid, name: contact.displayName, emails: [contact.email], details, avatar })
+			: buildCard({ uid, name: contact.displayName, email: contact.email });
 		const parsed = parseCard(body);
 		if ("error" in parsed) return;
 		const size = new TextEncoder().encode(body).byteLength;

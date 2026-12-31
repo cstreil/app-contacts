@@ -95,6 +95,18 @@ export function buildCard(input: { uid: string; name: string | null; email: stri
 /** Index of the closing `END:VCARD`, or -1. */
 const endOf = (entries: Entry[]) => entries.findLastIndex((entry) => entry.text.trim().toUpperCase() === "END:VCARD");
 
+/** The top-level JSContact property a JSPROP/X-JSPROP line stores, or null for any other line. */
+function jspropTop(entry: Entry): string | null {
+	const parts = partsOf(entry);
+	if (!parts || (parts.name !== "JSPROP" && parts.name !== "X-JSPROP")) return null;
+	const match = /(?:^|;)\s*X?-?JSPTR=(?:"([^"]*)"|([^;:]*))/i.exec(parts.head);
+	let pointer = (match?.[1] ?? match?.[2] ?? "").trim();
+	if (!pointer) return null;
+	if (pointer.startsWith("/")) pointer = pointer.slice(1);
+	const [top = ""] = pointer.split("/");
+	return top.replace(/~1/g, "/").replace(/~0/g, "~");
+}
+
 /**
  * The card with FN and N set from a name. FN and N are rewritten, a missing one is added before END, and nothing else
  * changes. A card that already has that FN is returned as it was (no change-log row follows); text that is not a card too.
@@ -124,7 +136,7 @@ export function renameCard(body: string, name: string): string {
 	set("FN", escapeText(wanted));
 	set("N", structuredName(wanted));
 	entries.splice(end, 0, ...added);
-	return entries.map((entry) => entry.raw).join("");
+	return entries.filter((entry) => jspropTop(entry) !== "name").map((entry) => entry.raw).join("");
 }
 
 /**
@@ -144,7 +156,7 @@ export function removeCardEmail(body: string, address: string): string {
 		const rest = entries.filter((entry) => !gone.has(entry) && partsOf(entry)?.group === group);
 		if (rest.every((entry) => partsOf(entry)!.name === "X-ABLABEL")) for (const entry of rest) gone.add(entry);
 	}
-	return entries.filter((entry) => !gone.has(entry)).map((entry) => entry.raw).join("");
+	return entries.filter((entry) => !gone.has(entry) && jspropTop(entry) !== "emails").map((entry) => entry.raw).join("");
 }
 
 /** The properties a card made by Mailflare holds; a card with anything else (or any EMAIL) is somebody's, and is never deleted for that. */

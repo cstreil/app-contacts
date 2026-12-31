@@ -21,6 +21,7 @@ export default definePlugin({
 		],
 		tools: async () => (await import("./tools")).contactTools,
 		"dav.areas": [{ area: "addressbooks", load: async () => (await import("./dav/area")).default }],
+		"jmap.areas": [{ area: "contacts", load: async () => (await import("./jmap/area")).default }],
 		// Copies existing contacts into the address book in slices; its budget assumes one run per five minutes.
 		"app.jobs": [
 			{ id: "contact-seeding", name: "Contact seeding", schedule: "spaced", run: async ({ env }) => (await import("./dav/contact-seed")).runContactSeeding(env as CloudflareEnv) },

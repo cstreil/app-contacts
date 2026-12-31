@@ -2,7 +2,7 @@ import { and, asc, eq, or, sql } from "drizzle-orm";
 import { draftsVisibleTo } from "@mailflare/plugin-sdk/host/lib/email/draft-access";
 import { addressListIncludes } from "@mailflare/plugin-sdk/host/lib/email/address";
 import type { getDb } from "@mailflare/plugin-sdk/host/db";
-import { contactDetails, contacts, messages } from "@mailflare/plugin-sdk/host/db/schema";
+import { contactCardState, contactDetails, contacts, messages } from "@mailflare/plugin-sdk/host/db/schema";
 import { escapeLike, insensitiveLike } from "@mailflare/plugin-sdk/host/db/sql";
 import { parseStoredDetails } from "@mailflare/plugin-sdk/host/lib/contacts/details-utils";
 import type { ContactDetailsData } from "@mailflare/plugin-sdk/host/lib/contacts/details-types";
@@ -112,6 +112,11 @@ export async function saveManualContact(
 			.update(contacts)
 			.set({ displayName, source: "manual" })
 			.where(eq(contacts.id, existing.id));
+		try {
+			await db.update(contactCardState).set({ cardBlocked: false }).where(eq(contactCardState.contactId, existing.id));
+		} catch (caught) {
+			if (!isMissingTableError(caught)) throw caught;
+		}
 		return { ...existing, displayName, source: "manual" as const };
 	}
 
